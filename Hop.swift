@@ -1253,6 +1253,100 @@ enum Herdr {
     }
 }
 
+// MARK: - TailRemote
+//
+// TailRemote (https://github.com/LewisOrton/tailremote) lets another device see and control this
+// Mac in a browser. It is a separate app. Hop starts and stops it and reads its state through the
+// command-line tool inside the app, the same way it uses Tailscale and Herdr:
+//   TailRemote start                         starts the host without a window, waits until it is
+//                                            ready (up to 15 s) and prints its state
+//   TailRemote stop                          asks the host to quit
+//   TailRemote status                        prints the state
+//   TailRemote direct on|off|rotate-token    the listener for networks without Tailscale
+//
+// Observed with TailRemote 2.5.1. `status` prints, on standard output:
+//   Version:  2.5.1
+//   Status:   Ready                 or "Action required"
+//   URL:      https://name.tailnet.ts.net:7443        or "(unavailable)"
+//   Direct:   disabled              or "enabled (port N)", then its addresses
+//   Sessions: none                  or a count, or a list
+// A list follows its heading as lines that start with "  - ". What the host still needs is listed
+// under "Action required:", in sentences. With the host not running, `status` exits 1 and prints
+// only to standard error. `status` also asks the tailnet's other computers whether they run
+// TailRemote, so Hop runs it only for the This Mac view, never on a timer.
+
+enum TailRemote {
+    static let bundleID = "com.reddawn.tailremote"
+    static let downloadURL = URL(string: "https://github.com/LewisOrton/tailremote/releases/latest")!
+
+    struct Status: Equatable {
+        var running = false
+        var version: String?
+        /// The address other devices on the tailnet open; nil while Tailscale has none for it.
+        var url: String?
+        var directOn = false
+        /// Addresses for a network without Tailscale. Each carries its access token.
+        var directURLs: [String] = []
+        var sessions = 0
+        var sessionLines: [String] = []
+        var screenRecording = true
+        var accessibility = true
+        /// What else the host says it needs, in its own words.
+        var problems: [String] = []
+    }
+
+    static func appURL() -> URL? { NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) }
+    static func tool(_ app: URL) -> String { app.appendingPathComponent("Contents/MacOS/TailRemote").path }
+    /// Whether the host is running, without asking it anything.
+    static var isRunning: Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty }
+
+    /// Reads what `status` or `start` printed. Nothing printed means the host is not running.
+    static func interpret(_ text: String) -> Status {
+        var s = Status()
+        var section = ""
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let line = String(raw)
+            if line.hasPrefix("  - ") {
+                let item = String(line.dropFirst(4))
+                switch section {
+                case "Direct": s.directURLs.append(item)
+                case "Sessions": s.sessionLines.append(item)
+                case "Action required":
+                    if item.contains("Screen Recording") { s.screenRecording = false }
+                    else if item.contains("Accessibility") { s.accessibility = false }
+                    else { s.problems.append(item) }
+                default: break
+                }
+                continue
+            }
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            section = String(line[..<colon])
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            switch section {
+            case "Status": s.running = true
+            case "Version": s.version = value.split(separator: " ").first.map(String.init)
+            case "URL": s.url = value.hasPrefix("https://") ? value : nil
+            case "Direct": s.directOn = value.hasPrefix("enabled")
+            case "Sessions": s.sessions = Int(value) ?? 0
+            default: break
+            }
+        }
+        if !s.sessionLines.isEmpty { s.sessions = s.sessionLines.count }
+        return s
+    }
+
+    /// The line under "This Mac": whether it is shared and with how many.
+    static func summary(_ s: Status) -> String {
+        guard s.running else { return "Not shared" }
+        if s.url == nil && s.directURLs.isEmpty { return "Started · no address yet" }
+        switch s.sessions {
+        case 0:  return "Shared · nobody connected"
+        case 1:  return "Shared · 1 viewer connected"
+        default: return "Shared · \(s.sessions) viewers connected"
+        }
+    }
+}
+
 // MARK: - Agent status mode
 
 enum AgentStatusMode: Equatable {
@@ -1682,6 +1776,15 @@ final class Store: ObservableObject {
     @Published var herdrMachines: [HerdrMachine] = []
     @Published var herdrSpaces: [String: [HerdrSpace]] = [:]
     @Published var agentMode: AgentStatusMode = AgentStatusMode.load() { didSet { agentMode.save() } }
+
+    // This Mac, shared through TailRemote
+    /// Where the TailRemote app is, when it is installed.
+    @Published var shareApp: URL? = TailRemote.appURL()
+    /// What TailRemote last said about itself; nil until it has been asked.
+    @Published var share: TailRemote.Status?
+    /// What Hop is waiting for TailRemote to do, in words.
+    @Published var shareBusy: String?
+    @Published var shareProblem: String?
 
     // Reachability alerts
     /// Milliseconds the last successful check took to reach each Mac.
@@ -2707,6 +2810,69 @@ final class Store: ObservableObject {
         }
     }
 
+    // MARK: This Mac
+
+    /// Reads TailRemote's state for the This Mac view.
+    func refreshShare() {
+        shareApp = TailRemote.appURL()
+        guard let app = shareApp, shareBusy == nil else { return }
+        Task { await readShare(app) }
+    }
+
+    private func readShare(_ app: URL) async {
+        let result = await Shell.run(TailRemote.tool(app), ["status"], timeout: 10)
+        share = TailRemote.interpret(result.map { String(decoding: $0.out, as: UTF8.self) } ?? "")
+    }
+
+    /// Starts or stops the TailRemote host on this Mac.
+    func setSharing(_ on: Bool) {
+        guard let app = shareApp, shareBusy == nil else { return }
+        shareBusy = on ? "Starting TailRemote…" : "Stopping TailRemote…"
+        shareProblem = nil
+        Task {
+            let result = await Shell.run(TailRemote.tool(app), [on ? "start" : "stop"], timeout: on ? 30 : 10)
+            if on {
+                // `start` prints the same state as `status`, without asking the tailnet anything.
+                let status = TailRemote.interpret(result.map { String(decoding: $0.out, as: UTF8.self) } ?? "")
+                share = status
+                if !status.running { shareProblem = "TailRemote did not start. Open it to see why." }
+            } else {
+                // The host quits a moment after it is asked to.
+                for _ in 0..<10 where TailRemote.isRunning {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                }
+                if TailRemote.isRunning {
+                    shareProblem = "TailRemote did not stop."
+                } else {
+                    share = TailRemote.Status()
+                }
+            }
+            if shareProblem != nil { NSSound.beep() }
+            shareBusy = nil
+        }
+    }
+
+    func setDirectShare(_ on: Bool) {
+        share?.directOn = on
+        changeShare(["direct", on ? "on" : "off"])
+    }
+
+    /// Replaces the token in the direct addresses, so the old ones stop working.
+    func rotateShareToken() { changeShare(["direct", "rotate-token"]) }
+
+    private func changeShare(_ arguments: [String]) {
+        guard let app = shareApp, shareBusy == nil else { return }
+        shareProblem = nil
+        Task {
+            let result = await Shell.run(TailRemote.tool(app), arguments, timeout: 15)
+            if result?.ok != true {
+                shareProblem = "TailRemote did not change the direct link."
+                NSSound.beep()
+            }
+            await readShare(app)
+        }
+    }
+
     // MARK: Links
 
     /// The links of a saved computer that can be opened, in the order entered.
@@ -3337,10 +3503,18 @@ enum Actions {
     }
     static func files(_ m: RemoteMac)       { open("smb", m) }
 
-    static func copyAddress(_ m: RemoteMac) {
-        let s = m.user.isEmpty ? m.host : "\(m.user)@\(m.host)"
+    static func copyAddress(_ m: RemoteMac) { copy(m.user.isEmpty ? m.host : "\(m.user)@\(m.host)") }
+
+    static func copy(_ s: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(s, forType: .string)
+    }
+
+    /// Shows TailRemote's own window, where it asks for the permissions it needs.
+    static func openTailRemote() {
+        if let appURL = TailRemote.appURL() {
+            NSWorkspace.shared.openApplication(at: appURL, configuration: .init())
+        }
     }
 
     static func openScreenSharingApp() {
@@ -4096,6 +4270,153 @@ struct MacDetailView: View {
     }
 }
 
+/// This Mac, shared with other devices through the TailRemote app.
+struct ThisMacView: View {
+    @EnvironmentObject var store: Store
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if store.shareApp == nil { missing } else { installed }
+        }
+        .onAppear { store.refreshShare() }
+    }
+
+    private var missing: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("TailRemote is not on this Mac").fontWeight(.semibold)
+            Text("Hop shares this Mac's screen through the TailRemote app. It stays a separate app with its own updates; Hop only starts and stops it.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button("Get TailRemote") { Popover.close(); NSWorkspace.shared.open(TailRemote.downloadURL) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+    }
+
+    @ViewBuilder
+    private var installed: some View {
+        let status = store.share
+        let running = status?.running ?? TailRemote.isRunning
+        Toggle(isOn: Binding(get: { running }, set: { store.setSharing($0) })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Share this Mac").fontWeight(.semibold)
+                Text("Your other devices on Tailscale can see and control it in a browser.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .toggleStyle(.switch)
+        .disabled(status == nil || store.shareBusy != nil)
+        if let busy = store.shareBusy {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(busy).font(.callout).foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+        }
+        if let problem = store.shareProblem {
+            Text(problem).font(.callout).fixedSize(horizontal: false, vertical: true)
+        }
+        if let status, status.running {
+            if let url = status.url {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Open this address on another device").font(.caption).foregroundStyle(.secondary)
+                    address(url, label: "Copy Address")
+                }
+            }
+            if !status.sessionLines.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Connected now").font(.caption).fontWeight(.semibold).foregroundStyle(.secondary)
+                    ForEach(status.sessionLines, id: \.self) { line in
+                        Text(line).font(.caption).lineLimit(1).truncationMode(.middle)
+                    }
+                }
+            }
+            needs(status)
+            direct(status)
+        } else if status != nil, store.shareBusy == nil {
+            Text("Sharing is off. TailRemote is stopped and nothing on this Mac is listening.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        VStack(spacing: 2) {
+            Divider()
+            HStack(spacing: 4) {
+                Text("Shared by TailRemote\(status?.version.map { " \($0)" } ?? ""), a separate app")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 4)
+                Button("Open TailRemote") { Popover.close(); Actions.openTailRemote() }
+                    .controlSize(.small)
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    /// An address on one line, shortened in the middle, with a button that copies all of it.
+    private func address(_ url: String, label: String) -> some View {
+        HStack(spacing: 4) {
+            Text(url).font(.system(.callout, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                .textSelection(.enabled)
+            Spacer(minLength: 4)
+            IconButton(symbol: "doc.on.doc", label: label, size: 26) { Actions.copy(url) }
+        }
+    }
+
+    /// What TailRemote needs before anyone can connect, each with where it stands.
+    private func needs(_ status: TailRemote.Status) -> some View {
+        let lines = [("Screen Recording", status.screenRecording ? "Allowed" : "Not allowed yet"),
+                     ("Accessibility", status.accessibility ? "Allowed" : "Not allowed yet"),
+                     ("Tailscale", status.url == nil ? "No address yet" : "Address ready")]
+        return VStack(alignment: .leading, spacing: 4) {
+            ForEach(lines, id: \.0) { line in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(line.0).foregroundStyle(.secondary).frame(width: 112, alignment: .leading)
+                    Text(line.1)
+                    Spacer(minLength: 0)
+                }
+                .font(.caption)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(line.0): \(line.1)")
+            }
+            ForEach(status.problems, id: \.self) { problem in
+                Text(problem).font(.callout).fixedSize(horizontal: false, vertical: true).padding(.top, 3)
+            }
+            if !status.screenRecording || !status.accessibility {
+                Text("Nobody can connect until TailRemote is allowed both. It asks in its own window.")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true).padding(.top, 3)
+                Button("Open TailRemote") { Popover.close(); Actions.openTailRemote() }
+                    .controlSize(.small)
+            }
+        }
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("What sharing needs")
+    }
+
+    @ViewBuilder
+    private func direct(_ status: TailRemote.Status) -> some View {
+        Toggle(isOn: Binding(get: { status.directOn }, set: { store.setDirectShare($0) })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Direct link")
+                Text(status.directOn ? "Anyone with one of these addresses can connect, without Tailscale."
+                                     : "For a network where Tailscale is not available.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .toggleStyle(.switch)
+        .disabled(store.shareBusy != nil)
+        if status.directOn {
+            ForEach(status.directURLs, id: \.self) { url in address(url, label: "Copy Direct Address") }
+            Button("New Token") { store.rotateShareToken() }
+                .controlSize(.small)
+                .help("Replaces the token, so addresses copied before stop working")
+        }
+    }
+}
+
 /// The facts Hop has about a computer that is not fully reachable, and what they most likely mean.
 struct DiagnosisView: View {
     let facts: Diagnosis.Facts
@@ -4162,6 +4483,8 @@ struct PopoverView: View {
     @EnvironmentObject var store: Store
     @Environment(\.openWindow) private var openWindow
     @State private var detail: UUID?
+    /// Showing This Mac, in place of the list or a computer.
+    @State private var sharing = false
     @State private var contentHeight: CGFloat = 200
     @StateObject private var nav = KeyNav()
 
@@ -4185,7 +4508,7 @@ struct PopoverView: View {
     /// Keyboard in the Mac list: typing filters, arrows move the highlight, Return opens the highlighted
     /// Mac, Command-1 to 3 run its actions, Escape clears and then closes. Returns true for keys it used.
     private func handleKey(_ event: NSEvent) -> Bool {
-        guard store.mac(detail) == nil else { return false }
+        guard !sharing, store.mac(detail) == nil else { return false }
         let mods = event.modifierFlags.intersection([.command, .control, .option])
         if mods == .command, filtering, let m = highlighted,
            let n = ["1", "2", "3"].firstIndex(of: event.charactersIgnoringModifiers ?? "") {
@@ -4230,12 +4553,14 @@ struct PopoverView: View {
     }
 
     var body: some View {
-        let selected = store.mac(detail)
+        let selected = sharing ? nil : store.mac(detail)
         VStack(spacing: 0) {
-            if let m = selected { detailHeader(m) } else if filtering { searchHeader } else { header }
+            if sharing { shareHeader } else if let m = selected { detailHeader(m) } else if filtering { searchHeader } else { header }
             ScrollView {
                 Group {
-                    if let m = selected {
+                    if sharing {
+                        ThisMacView().padding(.horizontal, 12)
+                    } else if let m = selected {
                         MacDetailView(m: m) { detail = $0 }.padding(.horizontal, 12)
                     } else if filtering {
                         filteredList.padding(.horizontal, 8)
@@ -4250,7 +4575,7 @@ struct PopoverView: View {
             }
             .onPreferenceChange(HeightKey.self) { contentHeight = $0 }
             .frame(height: min(max(contentHeight, 60), 520))
-            if selected == nil { if filtering { keyLine } else { bottomLine } }
+            if selected == nil && !sharing { if filtering { keyLine } else { bottomLine } }
         }
         .frame(width: 400)
         .background(shortcuts)
@@ -4370,6 +4695,7 @@ struct PopoverView: View {
         Menu {
             if store.herdrAppInstalled { AgentStatusMenu(); Divider() }
             Button("Open Screen Sharing") { Popover.close(); Actions.openScreenSharingApp() }
+            Button("Share This Mac…") { showSharing() }
             Divider()
             Button("Hop on GitHub") { Popover.close(); Actions.openGitHub() }
             Button("Report an Issue…") { Popover.close(); Actions.reportIssue() }
@@ -4399,6 +4725,58 @@ struct PopoverView: View {
                 .keyboardShortcut("r")
         }
         .padding(.leading, 6).padding(.trailing, 8).padding(.vertical, 6)
+    }
+
+    private func showSharing() {
+        nav.query = ""; nav.index = 0
+        sharing = true
+    }
+
+    private var shareHeader: some View {
+        HStack(spacing: 2) {
+            IconButton(symbol: "chevron.left", label: "Back to all Macs") { sharing = false }
+            VStack(alignment: .leading, spacing: 1) {
+                Text("This Mac").font(.headline)
+                Text(shareLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            IconButton(symbol: "arrow.clockwise", label: "Refresh Status") { store.refreshShare() }
+                .keyboardShortcut("r")
+        }
+        .padding(.leading, 6).padding(.trailing, 8).padding(.vertical, 6)
+    }
+
+    private var shareLine: String {
+        if store.shareApp == nil { return "TailRemote is not installed" }
+        if let busy = store.shareBusy { return busy }
+        return store.share.map(TailRemote.summary) ?? "Checking…"
+    }
+
+    /// The way in to This Mac, at the end of the list once TailRemote is installed.
+    private var shareRow: some View {
+        let shared = TailRemote.isRunning
+        return Button { showSharing() } label: {
+            HStack(spacing: 10) {
+                // The same marks as a computer's: filled while shared, a hollow ring while not.
+                Group {
+                    if shared { Circle().fill(Color.green) } else { Circle().strokeBorder(Color.secondary, lineWidth: 1.5) }
+                }
+                .frame(width: 9, height: 9)
+                .accessibilityHidden(true)
+                Text("Share this Mac").fontWeight(.semibold)
+                Spacer(minLength: 4)
+                Text(shared ? "Shared" : "Off").font(.caption).foregroundStyle(.secondary)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                    .padding(.leading, 2)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: 34)
+            .padding(.leading, 8).padding(.trailing, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(shared ? "Shared" : "Off")
+        .accessibilityHint("Shows sharing for this Mac")
     }
 
     private func statusLine(_ m: RemoteMac) -> String {
@@ -4489,6 +4867,10 @@ struct PopoverView: View {
                     Button("Add a Mac…") { openManager() }
                 }
                 .padding(.horizontal, 8).padding(.vertical, 4)
+            }
+            if store.shareApp != nil {
+                SectionLabel("This Mac")
+                shareRow
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
