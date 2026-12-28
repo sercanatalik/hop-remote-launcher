@@ -133,6 +133,18 @@ Phones, tablets and TVs on your tailnet are never listed.
 
 If you keep machines in `~/.ssh/config`, Manage Macs lists them under **From SSH config**; click the **+** beside one to add it to My Macs with its name, address and user filled in. SSH to a Mac added this way goes through its entry in the file, so its port, key and jump host apply. Hop only reads the file.
 
+### Share this Mac
+
+Hop can also let your other devices reach the Mac it runs on. It does this through [TailRemote](https://github.com/LewisOrton/tailremote), a separate app that shows this Mac's screen in a browser; Hop only starts it, stops it and reads its state. Nothing here changes how Hop connects to other computers.
+
+Choose **Share This Mac…** in the panel's **More** menu. Once TailRemote is installed, **Share this Mac** is also the last row of the panel, marked **Shared** or **Off**.
+
+- **Share this Mac** starts TailRemote without its window, or stops it. While it is on, Hop shows the address to open on another device, with a copy button, and who is connected.
+- Below that is what TailRemote needs: Screen Recording, Accessibility and an address from Tailscale, which takes HTTPS certificates turned on for your tailnet. TailRemote asks for the two permissions in its own window; **Open TailRemote** shows it.
+- **Direct link** turns on TailRemote's listener for a network where Tailscale is not available. Anyone with one of its addresses can connect, so each carries a token; **New Token** replaces it and the addresses copied before stop working.
+
+Hop asks TailRemote for its state only while this view is open, and when you press Refresh. Without TailRemote installed, the view says so and links to its download.
+
 ## Herdr workspaces
 
 If you use [Herdr](https://herdr.dev) to run coding agents on your Macs, Hop shows the workspaces on each one and gets you into them. Nothing here appears unless Herdr is installed.

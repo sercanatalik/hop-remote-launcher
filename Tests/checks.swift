@@ -368,5 +368,50 @@ if let i = CommandLine.arguments.firstIndex(of: "--relay") {
     sem.wait(); exit(0)
 }
 
+// TailRemote: what `status` prints, as observed with 2.5.1
+let shared = TailRemote.interpret("""
+Device:   Studio
+Version:  2.5.1 (2.6.0 available; run `tailremote update`)
+Host:     macOS 15.1.0 (arm64), codecs=H265,H264
+Status:   Ready
+URL:      https://studio.example.ts.net:7443
+Direct:   enabled (port 8443)
+  - http://192.168.1.20:8443/?token=abc
+  - http://10.0.0.5:8443/?token=abc
+Displays:
+  - Studio Display (2880x1620, 60Hz, primary)
+Sessions:
+  - 2880x1620, 60fps, hevc, direct, connected
+Peers:
+  - Mini (macOS, online): https://mini.example.ts.net:7443
+""")
+check("tailremote: running, version without the update note", shared.running && shared.version == "2.5.1")
+check("tailremote: address", shared.url == "https://studio.example.ts.net:7443")
+check("tailremote: direct addresses, not displays or peers", shared.directOn && shared.directURLs.count == 2)
+check("tailremote: one session from its list", shared.sessions == 1 && shared.sessionLines.count == 1)
+check("tailremote: nothing needed", shared.screenRecording && shared.accessibility && shared.problems.isEmpty)
+check("tailremote: summary counts viewers", TailRemote.summary(shared) == "Shared · 1 viewer connected")
+let blocked = TailRemote.interpret("""
+Device:   Studio
+Status:   Action required
+URL:      (unavailable)
+Direct:   disabled
+Displays: none
+Sessions: 2
+
+Action required:
+  - Enable Screen Recording for TailRemote in System Settings -> Privacy & Security -> Screen Recording.
+  - Enable Accessibility for TailRemote in System Settings -> Privacy & Security -> Accessibility.
+  - Enable MagicDNS and HTTPS Certificates in your Tailscale Admin Console (https://login.tailscale.com/admin/dns).
+
+Help:     https://tailremote.com/SKILL.md
+""")
+check("tailremote: both permissions missing", blocked.running && !blocked.screenRecording && !blocked.accessibility)
+check("tailremote: no address, the reason kept in its words", blocked.url == nil && blocked.problems.count == 1 && blocked.problems[0].contains("HTTPS Certificates"))
+check("tailremote: a session count without a list", blocked.sessions == 2 && !blocked.directOn && blocked.directURLs.isEmpty)
+check("tailremote: started without an address", TailRemote.summary(blocked) == "Started · no address yet")
+let stopped = TailRemote.interpret("")
+check("tailremote: nothing printed means not running", !stopped.running && TailRemote.summary(stopped) == "Not shared")
+
 print(fails == 0 ? "ALL OK, \(count) checks" : "\(fails) of \(count) FAILED")
 exit(fails == 0 ? 0 : 1)
