@@ -21,12 +21,12 @@ plus your Herdr workspaces and agents.</p>
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/popover-dark.png">
-    <img src="docs/screenshots/popover-light.png" width="380" alt="The Hop panel: a banner for a waiting agent, then three Macs with status marks; the Studio Mac lists its Herdr workspaces, each with its agent status and a plus button for a new tab. Manage Macs and Quit Hop are at the bottom">
+    <img src="docs/screenshots/popover-light.png" width="380" alt="The Hop panel: a banner for a waiting agent, then the Studio Mac as a card with Screen Share, SSH and Files buttons and its Herdr workspaces, each with its agent status and a plus button for a new tab. Two more saved Macs are tiles below it, then one Tailscale computer. Manage Macs and Quit Hop are at the bottom">
   </picture>
   &nbsp;&nbsp;
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mac-detail-dark.png">
-    <img src="docs/screenshots/mac-detail-light.png" width="380" alt="A Mac's detail view: its status and response time, then Screen Share, SSH, Files and a More menu, its Herdr workspaces, the first with a rename pencil beside its name, with one line per agent, and the Mac's address with a copy button">
+    <img src="docs/screenshots/mac-detail-light.png" width="380" alt="A Mac's detail view: its name, status and response time, a large Screen Share button, then SSH, Files and a More menu, its Herdr workspaces with one line per agent, and the Mac's address with a Copy Address button">
   </picture>
 </p>
 
@@ -51,7 +51,7 @@ You rarely need Wake itself. Choose Screen Share, SSH or Files for a computer th
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/waking-dark.png">
-    <img src="docs/screenshots/waking-light.png" width="380" alt="The Hop panel with three Macs. MacBook Air is offline and its row reads Waking through Studio, with a Cancel button">
+    <img src="docs/screenshots/waking-light.png" width="380" alt="The Hop panel. MacBook Air is offline and its tile reads Waking through Studio, with a Cancel button">
   </picture>
 </p>
 
