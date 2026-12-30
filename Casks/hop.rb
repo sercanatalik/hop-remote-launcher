@@ -1,6 +1,6 @@
 cask "hop" do
-  version "1.6.0"
-  sha256 "5c06bb7d1e8944a02d3d53628bf11712ae55da81a269c96a88769a9c8eceec09"
+  version "1.7.0"
+  sha256 "f4df62c99a111cb4999215f6a51c1b666a118d24fd31f9310a676a0d0941e4f4"
 
   url "https://github.com/sercanatalik/hop-remote-launcher/releases/download/v#{version}/Hop.zip",
       verified: "github.com/sercanatalik/hop-remote-launcher/"
