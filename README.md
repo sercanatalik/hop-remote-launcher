@@ -84,6 +84,8 @@ Macs live in three groups:
 - **Nearby** lists the computers on your local network that have Screen Sharing, Remote Login or File Sharing turned on. They appear and leave by themselves, and the group is shown only while there is one. A nearby computer is reached by its local name, such as `studio.local`, which works only on the same network.
 - **Tailscale** lists every Mac on your tailnet automatically, with live online status. Hop reads it from the Tailscale app already on your Mac, so no API key is needed. An offline one says when it was last seen. Devices that other people shared with your tailnet and Mullvad exit nodes are left out.
 
+When an online computer runs [TailRemote](https://github.com/LewisOrton/tailremote), click **TailRemote** on its row or **Connect with TailRemote** in its details to open the desktop in your browser. Hop checks the device API over HTTPS on port 7443 using the computer’s MagicDNS name. This also works for saved computers listed by short name or Tailscale IP. You only need TailRemote installed on the remote computer. To see Windows and Linux hosts, turn off **Only Macs** under **Discovery**.
+
 Click a nearby or Tailscale computer and choose **Add to My Macs** from its **…** menu to save it, where you can rename it or set a user name. A computer is listed once: under My Macs if you saved it, otherwise under Tailscale if it is on your tailnet, otherwise under Nearby. For a computer you also reach from elsewhere, save the Tailscale one.
 
 A saved or Tailscale computer whose own address is not answering, but which is on the same network as your Mac, is still shown as online. Its status reads **Online · Local network** and its buttons connect over the local network until its own address works again. This needs **Show nearby computers** to be on.
@@ -135,7 +137,7 @@ If you keep machines in `~/.ssh/config`, Manage Macs lists them under **From SSH
 
 ### Share this Mac
 
-Hop can also let your other devices reach the Mac it runs on. It does this through [TailRemote](https://github.com/LewisOrton/tailremote), a separate app that shows this Mac's screen in a browser; Hop only starts it, stops it and reads its state. Nothing here changes how Hop connects to other computers.
+Hop can also let your other devices reach the Mac it runs on. It does this through [TailRemote](https://github.com/LewisOrton/tailremote), a separate app that shows this Mac's screen in a browser; Hop can start it, stop it and read its state.
 
 Choose **Share This Mac…** in the panel's **More** menu. Once TailRemote is installed, **Share this Mac** is also the last row of the panel, marked **Shared** or **Off**.
 

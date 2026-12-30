@@ -368,6 +368,23 @@ if let i = CommandLine.arguments.firstIndex(of: "--relay") {
     sem.wait(); exit(0)
 }
 
+// TailRemote discovery uses the verified DNS name for all saved aliases.
+let viewers = TailRemote.viewers([
+    TailscalePeer(name: "PC", host: "PC.example.ts.net", os: "windows", online: true, ips: ["100.64.0.4"], lastSeen: nil),
+    TailscalePeer(name: "Off", host: "off.example.ts.net", os: "linux", online: false, ips: [], lastSeen: nil),
+    TailscalePeer(name: "Phone", host: "phone.example.ts.net", os: "iOS", online: true, ips: [], lastSeen: nil),
+    tp("IP", "100.64.0.5"), tp("Other", "other.local"), tp("Invalid", "a/path.example.ts.net")
+])
+check("tailremote: only online desktop peers with tailnet names", viewers.count == 3)
+check("tailremote: saved aliases open the same HTTPS viewer",
+      ["pc", "pc.example.ts.net", "100.64.0.4"].allSatisfy { viewers[$0]?.absoluteString == "https://pc.example.ts.net:7443" })
+let deviceReply = Data(#"{"service":"tailremote","viewing":false}"#.utf8)
+check("tailremote: identifies the device API", TailRemote.identifiesHost(deviceReply, status: 200))
+check("tailremote: rejects errors and unrelated listeners",
+      !TailRemote.identifiesHost(deviceReply, status: 403)
+      && !TailRemote.identifiesHost(Data(#"{"service":"other"}"#.utf8), status: 200)
+      && !TailRemote.identifiesHost(Data("TailRemote".utf8), status: 200))
+
 // TailRemote: what `status` prints, as observed with 2.5.1
 let shared = TailRemote.interpret("""
 Device:   Studio

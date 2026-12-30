@@ -1276,6 +1276,47 @@ enum Herdr {
 // TailRemote, so Hop runs it only for the This Mac view, never on a timer.
 
 enum TailRemote {
+    // Use the peer's certificate name even when its saved row uses an IP or short name.
+    static func viewers(_ peers: [TailscalePeer]) -> [String: URL] {
+        var result: [String: URL] = [:]
+        for peer in peers where peer.online && Platform(tailscaleOS: peer.os) != nil {
+            let host = Learned.key(peer.host)
+            guard host.hasSuffix(".ts.net"), host.utf8.allSatisfy({ (97...122).contains($0)
+                || (48...57).contains($0) || $0 == 45 || $0 == 46 }),
+                let url = URL(string: "https://\(host):7443") else { continue }
+            for key in [host, Nearby.short(host)] + peer.ips { result[Learned.key(key)] = url }
+        }
+        return result
+    }
+
+    static func identifiesHost(_ data: Data, status: Int) -> Bool {
+        struct Device: Decodable { let service: String }
+        return status == 200 && (try? JSONDecoder().decode(Device.self, from: data))?.service == "tailremote"
+    }
+
+    private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    private static let discovery: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.httpShouldSetCookies = false
+        config.timeoutIntervalForResource = 3
+        return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+    }()
+
+    static func available(_ viewer: URL) async -> Bool {
+        let request = URLRequest(url: viewer.appendingPathComponent("api/device"),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
+        guard let (data, response) = try? await discovery.data(for: request),
+              let http = response as? HTTPURLResponse else { return false }
+        return identifiesHost(data, status: http.statusCode)
+    }
+
     static let bundleID = "com.reddawn.tailremote"
     static let downloadURL = URL(string: "https://github.com/LewisOrton/tailremote/releases/latest")!
 
@@ -1764,6 +1805,9 @@ final class Store: ObservableObject {
     private var lastLearn = Date.distantPast
     /// What Tailscale last said about each device, by full name, short name and address.
     private var tailnetPeers: [String: (online: Bool, seen: Date?)] = [:]
+    private var viewerCandidates: [String: URL] = [:]
+    @Published private var verifiedViewers: Set<URL> = []
+    private var viewerCheck = UUID()
     private var tailnetRoster: TailnetRoster?
     /// The network this Mac is on, as of the last check; nil when it cannot be told.
     private var hereNetwork: String?
@@ -1940,7 +1984,7 @@ final class Store: ObservableObject {
                         if !there.isEmpty { open = there; route = local }
                     }
                 }
-                let up = !open.isEmpty      // online when any service answers
+                let up = !open.isEmpty || viewer(for: m) != nil
                 self.mark(id, held: held)
                 self.online[id] = up
                 if self.localRoute[id] != route { self.localRoute[id] = route }
@@ -2216,9 +2260,39 @@ final class Store: ObservableObject {
         showAgentStatus ? Herdr.banners(listedSpaces) : ([], 0)
     }
 
+    func viewer(for m: RemoteMac) -> URL? {
+        guard m.origin != .nearby, !sleptOnRequest.contains(m.id),
+              let url = viewerCandidates[Learned.key(m.host)], verifiedViewers.contains(url) else { return nil }
+        return url
+    }
+
+    private func refreshViewers(_ peers: [TailscalePeer]) {
+        let check = UUID()
+        viewerCheck = check
+        viewerCandidates = TailRemote.viewers(peers)
+        let targets = Set((hosts + tailnet).compactMap { m in
+            sleptOnRequest.contains(m.id) ? nil : viewerCandidates[Learned.key(m.host)]
+        })
+        verifiedViewers.formIntersection(targets)
+        for url in targets {
+            Task {
+                let available = await TailRemote.available(url)
+                guard viewerCheck == check else { return }
+                if available {
+                    verifiedViewers.insert(url)
+                    // A saved host may offer only TailRemote.
+                    for m in hosts where viewer(for: m) == url { online[m.id] = true }
+                } else {
+                    verifiedViewers.remove(url)
+                }
+            }
+        }
+    }
+
     func refreshTailscale(_ why: Check = .opened) {
         guard showTailscale else {
             tailnet = []
+            refreshViewers([])
             tailscaleState = .unknown
             rebuildNearby()
             return
@@ -2277,6 +2351,7 @@ final class Store: ObservableObject {
             }
             tailscaleState = state
             tailnet = list
+            refreshViewers(peers)
             rebuildNearby()     // a computer listed from the tailnet is not listed under Nearby as well
             for m in offline {
                 let id = m.id
@@ -4053,6 +4128,25 @@ struct HerdrBlock: View {
     }
 }
 
+private struct TailRemoteButton: View {
+    let url: URL
+    let name: String
+    var compact = false
+
+    var body: some View {
+        Button {
+            Popover.close()
+            if !NSWorkspace.shared.open(url) { NSSound.beep() }
+        } label: {
+            Label(compact ? "TailRemote" : "Connect with TailRemote", systemImage: "globe")
+        }
+        .controlSize(compact ? .small : .regular)
+        .fixedSize()
+        .help("Connect to \(name) with TailRemote in your browser")
+        .accessibilityLabel("Connect to \(name) with TailRemote")
+    }
+}
+
 /// One line per Mac. Screen Share, SSH and Files appear while the pointer is over the row or one of them
 /// has keyboard focus; VoiceOver gets them as actions on the row either way.
 struct MacRow: View {
@@ -4108,6 +4202,9 @@ struct MacRow: View {
                 }
                 .layoutPriority(1)
             } else {
+                if let url = store.viewer(for: m) {
+                    TailRemoteButton(url: url, name: m.name, compact: true)
+                }
                 ZStack(alignment: .trailing) {
                     if let note {
                         Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -4214,6 +4311,9 @@ struct MacDetailView: View {
                 }
             }
             .controlSize(.large)
+            if let url = store.viewer(for: m) {
+                TailRemoteButton(url: url, name: m.name)
+            }
             if store.waking[m.id] != nil {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
