@@ -3905,8 +3905,8 @@ private struct SectionLabel: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
-        Text(text).font(.caption).fontWeight(.semibold).foregroundStyle(.secondary)
-            .padding(.top, 6).padding(.leading, 8)
+        Text(text).font(.system(.caption, design: .rounded)).fontWeight(.semibold).foregroundStyle(.secondary)
+            .padding(.top, 6).padding(.leading, 4)
     }
 }
 
@@ -3915,6 +3915,310 @@ private struct HoverFill: View {
     let on: Bool
     var body: some View {
         RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(on ? 0.07 : 0))
+    }
+}
+
+// MARK: Rooms
+
+/// The popover is drawn as rooms: each saved computer is a card of its own, and the others share one.
+enum Room {
+    static let card: CGFloat = 14
+    static let control: CGFloat = 10
+    static let fill = Color.primary.opacity(0.07)
+}
+
+/// The surface a computer or a group of rows sits on: lighter than the popover in both appearances.
+private struct CardBack: View {
+    @Environment(\.colorScheme) private var scheme
+    var radius: CGFloat = Room.card
+    var tint: Color?
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(tint ?? (scheme == .dark ? Color.white.opacity(0.08) : Color.white.opacity(0.78)))
+    }
+}
+
+/// Behind the cards. The popover's own light material is close to white, so it is toned down a
+/// little there for the cards to stand out; the dark one already is darker than they are.
+private struct Ground: View {
+    @Environment(\.colorScheme) private var scheme
+    var body: some View { scheme == .dark ? Color.clear : Color.black.opacity(0.05) }
+}
+
+extension View {
+    func card(padding: CGFloat = 12, tint: Color? = nil) -> some View {
+        self.padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(CardBack(tint: tint))
+    }
+}
+
+/// A large button filled edge to edge. `prominent` is the one a computer is opened with most.
+struct RoomButtonStyle: ButtonStyle {
+    var prominent = false
+    var height: CGFloat = 54
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .fontWeight(.semibold)
+            .lineLimit(1)
+            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity, minHeight: height)
+            .background(RoundedRectangle(cornerRadius: Room.control, style: .continuous)
+                .fill(prominent ? Color.accentColor : Room.fill))
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .contentShape(Rectangle())
+    }
+}
+
+/// A small button on its own surface, for the header and the bottom line.
+struct ChipButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 9)
+            .frame(minHeight: 28)
+            .background(CardBack(radius: 8))
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .contentShape(Rectangle())
+    }
+}
+
+/// The status mark on a tinted square, at the head of a card.
+private struct StatusTile: View {
+    let online: Bool?
+    var size: CGFloat = 36
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
+            .fill(online == true ? Color.green.opacity(0.16) : Room.fill)
+            .frame(width: size, height: size)
+            .overlay(ReachMark(online: online).scaleEffect(1.25))
+    }
+}
+
+/// Screen Share, SSH or Files for one computer, dimmed when that service appears to be off there.
+private struct ConnectButton: View {
+    enum Layout { case stacked, inline, icon }
+    let m: RemoteMac
+    let action: ConnectAction
+    var layout = Layout.stacked
+    var prominent = false
+    var height: CGFloat = 54
+    @EnvironmentObject var store: Store
+
+    private var problem: String? {
+        switch action {
+        case .desktop: return store.desktopProblem(m)
+        case .ssh:     return store.sshAvailable(m) ? nil : "SSH appears to be off"
+        case .files:   return store.filesAvailable(m) ? nil : "File Sharing appears to be off"
+        case .link:    return nil
+        }
+    }
+
+    private var title: String {
+        switch action {
+        case .desktop:        return m.platform.desktopName
+        case .ssh:            return "SSH"
+        case .files:          return "Files"
+        case .link(let link): return link.name
+        }
+    }
+
+    private var symbol: String {
+        switch action {
+        case .desktop: return m.platform.desktopSymbol
+        case .ssh:     return "terminal"
+        case .files:   return "folder"
+        case .link:    return "link"
+        }
+    }
+
+    private var spoken: String {
+        switch action {
+        case .desktop: return "\(m.platform.desktopName) \(m.name)"
+        case .ssh:     return "SSH to \(m.name)"
+        case .files:   return "Open shared files on \(m.name)"
+        case .link:    return "Open \(title) on \(m.name)"
+        }
+    }
+
+    var body: some View {
+        Button { store.connect(action, m) } label: {
+            switch layout {
+            case .stacked:
+                VStack(spacing: 4) {
+                    Image(systemName: symbol).font(.system(size: 16)).frame(height: 18)
+                    Text(title).font(.callout)
+                }
+            case .inline:
+                HStack(spacing: 8) {
+                    Image(systemName: symbol)
+                    Text(title)
+                }
+            case .icon:
+                Image(systemName: symbol)
+            }
+        }
+        .buttonStyle(RoomButtonStyle(prominent: prominent, height: height))
+        .opacity(problem == nil ? 1 : 0.45)
+        .help(problem.map { "\(spoken). \($0)" } ?? spoken)
+        .accessibilityLabel(spoken + (problem.map { ". \($0)" } ?? ""))
+    }
+}
+
+/// The wait for a computer to wake, said and stoppable.
+private struct WakingRow: View {
+    let m: RemoteMac
+    @EnvironmentObject var store: Store
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text(store.wakingText(m.id)).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            Spacer(minLength: 4)
+            Button("Cancel") { store.cancelWake(m.id) }
+                .controlSize(.small)
+                .accessibilityLabel("Cancel waking \(m.name)")
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
+extension Store {
+    /// A computer's state in full: how it is reached, what it is, and how fast it answers.
+    func statusLine(_ m: RemoteMac) -> String {
+        if waking[m.id] != nil { return wakingText(m.id) }
+        if sleeping.contains(m.id) { return "Going to sleep…" }
+        if sleepFailed[m.id] != nil { return "Did not sleep" }
+        if wakeFailed.contains(m.id) { return "Did not wake" }
+        var parts = [stateWord(m)]
+        // Reached through the local network: that says more than where the row came from.
+        let local = online[m.id] == true && localRoute[m.id] != nil
+        if local { parts.append("Local network") }
+        if m.origin == .tailscale && !local { parts.append("Tailscale") }
+        if m.origin == .nearby { parts.append("Nearby") }
+        if m.platform != .mac { parts.append(m.platform.label) }
+        if let machine = machine(for: m) {
+            parts.append(machine.state.isEmpty ? "Herdr" : "Herdr \(machine.state)")
+        }
+        if online[m.id] == true, let ms = latency[m.id] { parts.append("\(ms) ms") }
+        if m.origin == .tailscale, online[m.id] == false, let seen = lastSeen[m.id] {
+            let relative = RelativeDateTimeFormatter()
+            relative.unitsStyle = .full
+            parts.append("Last seen \(relative.localizedString(for: seen, relativeTo: Date()))")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// The same in the few words a tile has room for.
+    func shortState(_ m: RemoteMac) -> String {
+        if waking[m.id] != nil { return wakingText(m.id) }
+        if sleeping.contains(m.id) { return "Going to sleep…" }
+        if sleepFailed[m.id] != nil { return "Did not sleep" }
+        if wakeFailed.contains(m.id) { return "Did not wake" }
+        if m.host.trimmingCharacters(in: .whitespaces).isEmpty { return "No host set" }
+        var parts = [stateWord(m)]
+        if m.platform != .mac { parts.append(m.platform.label) }
+        if online[m.id] == true, let ms = latency[m.id] { parts.append("\(ms) ms") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// A saved computer as a card: its state, the three things done most as labelled buttons, and its
+/// Herdr workspaces. The head of the card opens its details.
+struct MacCard: View {
+    let m: RemoteMac
+    let open: () -> Void
+    @EnvironmentObject var store: Store
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button(action: open) {
+                HStack(spacing: 10) {
+                    StatusTile(online: store.online[m.id])
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(m.name).font(.system(.title3, design: .rounded)).fontWeight(.semibold).lineLimit(1)
+                        Text(store.statusLine(m)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(m.name)
+            .accessibilityValue(store.statusLine(m))
+            .accessibilityHint("Shows all actions for \(m.name)")
+            if store.waking[m.id] != nil {
+                WakingRow(m: m)
+            } else {
+                HStack(spacing: 8) {
+                    ConnectButton(m: m, action: .desktop, prominent: true)
+                    ConnectButton(m: m, action: .ssh)
+                    ConnectButton(m: m, action: .files)
+                }
+                if let url = store.viewer(for: m) {
+                    TailRemoteButton(url: url, name: m.name, compact: true)
+                }
+            }
+            if store.machine(for: m) != nil {
+                VStack(spacing: 6) {
+                    ForEach(store.spaces(for: m)) { s in SpaceLine(space: s, pill: true) }
+                    Button { Popover.close(); Actions.herdrNewWorkspace(m, store: store) } label: {
+                        Label("New workspace", systemImage: "plus")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.leading, 10)
+                    .accessibilityLabel("New workspace on \(m.name)")
+                }
+            }
+        }
+        .card()
+    }
+}
+
+/// A saved computer in half the width: its name and state, and the three actions as symbols.
+struct MacTile: View {
+    let m: RemoteMac
+    let open: () -> Void
+    @EnvironmentObject var store: Store
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: open) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        ReachMark(online: store.online[m.id])
+                        Text(m.name).font(.system(.body, design: .rounded)).fontWeight(.semibold).lineLimit(1)
+                    }
+                    Text(store.shortState(m)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(m.name)
+            .accessibilityValue(store.shortState(m))
+            .accessibilityHint("Shows all actions for \(m.name)")
+            if store.waking[m.id] != nil {
+                Button("Cancel") { store.cancelWake(m.id) }
+                    .buttonStyle(RoomButtonStyle(height: 30))
+                    .accessibilityLabel("Cancel waking \(m.name)")
+            } else {
+                HStack(spacing: 6) {
+                    ConnectButton(m: m, action: .desktop, layout: .icon, height: 30)
+                    ConnectButton(m: m, action: .ssh, layout: .icon, height: 30)
+                    ConnectButton(m: m, action: .files, layout: .icon, height: 30)
+                }
+            }
+        }
+        .card(padding: 10)
     }
 }
 
@@ -4039,9 +4343,11 @@ struct WorkspaceRow: View {
     }
 }
 
-/// A workspace under a Mac's row in the list: the row opens it, "+" adds a tab.
+/// A workspace under a Mac's row in the list: the row opens it, "+" adds a tab. `pill` is the same
+/// inside a Mac's card, on a fill of its own that turns orange while an agent there waits for you.
 struct SpaceLine: View {
     let space: HerdrSpace
+    var pill = false
     @EnvironmentObject var store: Store
     @State private var hovering = false
 
@@ -4065,8 +4371,17 @@ struct SpaceLine: View {
                 Popover.close(); Actions.herdrNewTab(space, store: store)
             }
         }
-        .padding(.leading, 27).padding(.trailing, 4)
-        .background(HoverFill(on: hovering))
+        .padding(.leading, pill ? 10 : 27).padding(.trailing, 4)
+        .padding(.vertical, pill ? 2 : 0)
+        .background {
+            if pill {
+                let waiting = showStatus && space.agents.contains { $0.state == .blocked }
+                RoundedRectangle(cornerRadius: Room.control, style: .continuous)
+                    .fill(waiting ? Color.orange.opacity(0.16) : Color.primary.opacity(hovering ? 0.11 : 0.07))
+            } else {
+                HoverFill(on: hovering)
+            }
+        }
         .onHover { hovering = $0 }
     }
 }
@@ -4104,7 +4419,7 @@ struct HerdrBlock: View {
         let spaces = store.spaces(for: m)
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Workspaces").font(.caption).fontWeight(.semibold).foregroundStyle(.secondary)
+                SectionLabel("Workspaces").padding(.top, -6)
                 Spacer()
                 Button {
                     Popover.close(); Actions.herdrNewWorkspace(m, store: store)
@@ -4115,14 +4430,14 @@ struct HerdrBlock: View {
                 .help("Creates a workspace named “\(m.name)” in the remote home folder, with no prompt")
                 .accessibilityLabel("New workspace on \(m.name)")
             }
-            ForEach(Array(spaces.enumerated()), id: \.element.id) { i, s in
-                if i > 0 { Divider() }
+            ForEach(spaces) { s in
                 VStack(alignment: .leading, spacing: 4) {
                     WorkspaceRow(space: s, showFolder: true, showSummary: false, compact: true, renaming: $renaming)
                     if store.showAgentStatus {
                         ForEach(Array(s.agents.enumerated()), id: \.offset) { _, a in AgentLine(agent: a) }
                     }
                 }
+                .card(padding: 10)
             }
         }
     }
@@ -4258,70 +4573,41 @@ struct MacDetailView: View {
     private var hasHost: Bool { !m.host.trimmingCharacters(in: .whitespaces).isEmpty }
     private var offersTerminal: Bool { store.herdrTerminalInstalled && hasHost }
 
-    var body: some View {
+    /// The computer's name and state, then everything that connects to it.
+    private var hero: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 6) {
-                let desktop = store.desktopProblem(m)
-                Button { store.connect(.desktop, m) } label: {
-                    Label(m.platform.desktopName, systemImage: m.platform.desktopSymbol)
-                        .fixedSize().frame(maxWidth: .infinity)
+            HStack(spacing: 12) {
+                StatusTile(online: store.online[m.id], size: 46)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(m.name).font(.system(.title2, design: .rounded)).fontWeight(.semibold).lineLimit(1)
+                    Text(store.statusLine(m)).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .opacity(desktop == nil ? 1 : 0.45)
-                .help(desktop ?? "\(m.platform.desktopName) \(m.name)")
-                .accessibilityLabel(m.platform.desktopName + (desktop.map { ". \($0)" } ?? ""))
-                let ssh = store.sshAvailable(m)
-                Button { store.connect(.ssh, m) } label: {
-                    Label("SSH", systemImage: "terminal").frame(maxWidth: .infinity)
-                }
-                .opacity(ssh ? 1 : 0.45)
-                .help(ssh ? "SSH to \(m.name)" : "SSH appears to be off on \(m.name)")
-                .accessibilityLabel(ssh ? "SSH" : "SSH. SSH appears to be off")
-                let files = store.filesAvailable(m)
-                Button { store.connect(.files, m) } label: {
-                    Label("Files", systemImage: "folder").frame(maxWidth: .infinity)
-                }
-                .opacity(files ? 1 : 0.45)
-                .help(files ? "Open shared files on \(m.name)" : "File Sharing appears to be off on \(m.name)")
-                .accessibilityLabel(files ? "Files" : "Files. File Sharing appears to be off")
-                let canWake = store.canWake(m)
-                let canSleep = store.canSleep(m)
-                if canWake || canSleep || offersTerminal || m.origin != .saved {
-                    Menu {
-                        if canWake {
-                            Button("Wake") { store.wake(m) }
-                        }
-                        if canSleep {
-                            Button("Sleep") {
-                                if store.sleepNeedsConfirmation(m) { confirmSleep = true } else { store.sleep(m) }
-                            }
-                        }
-                        if offersTerminal {
-                            Button("Open Herdr in Terminal") { Popover.close(); Actions.herdrTerminal(m) }
-                        }
-                        if m.origin != .saved {
-                            Button("Add to My Macs") { pinned(store.pin(m)) }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                    }
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help("More actions")
-                    .accessibilityLabel("More actions for \(m.name)")
-                }
+                Spacer(minLength: 0)
             }
-            .controlSize(.large)
-            if let url = store.viewer(for: m) {
-                TailRemoteButton(url: url, name: m.name)
+            .accessibilityElement(children: .combine)
+            ConnectButton(m: m, action: .desktop, layout: .inline, prominent: true, height: 44)
+            HStack(spacing: 8) {
+                ConnectButton(m: m, action: .ssh)
+                ConnectButton(m: m, action: .files)
+                if let url = store.viewer(for: m) {
+                    Button {
+                        Popover.close()
+                        if !NSWorkspace.shared.open(url) { NSSound.beep() }
+                    } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: "globe").font(.system(size: 16)).frame(height: 18)
+                            Text("TailRemote").font(.callout)
+                        }
+                    }
+                    .buttonStyle(RoomButtonStyle())
+                    .help("Connect to \(m.name) with TailRemote in your browser")
+                    .accessibilityLabel("Connect to \(m.name) with TailRemote")
+                }
+                more
             }
             if store.waking[m.id] != nil {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(store.wakingText(m.id)).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                    Spacer(minLength: 4)
-                    Button("Cancel") { store.cancelWake(m.id) }
-                }
-                .accessibilityElement(children: .contain)
+                WakingRow(m: m)
             }
             if store.sleeping.contains(m.id) {
                 HStack(spacing: 8) {
@@ -4332,17 +4618,58 @@ struct MacDetailView: View {
             }
             let links = store.links(for: m)
             if !links.isEmpty {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 6)], alignment: .leading, spacing: 6) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 8)], alignment: .leading, spacing: 8) {
                     ForEach(links) { link in
                         Button { store.open(link, on: m) } label: {
-                            Label(link.name, systemImage: "link").lineLimit(1).frame(maxWidth: .infinity)
+                            Label(link.name, systemImage: "link")
                         }
+                        .buttonStyle(RoomButtonStyle(height: 32))
                         .help(link.address)
                         .accessibilityLabel("Open \(link.name) on \(m.name)")
                     }
                 }
-                .controlSize(.regular)
             }
+        }
+        .card(padding: 14)
+    }
+
+    /// Wake, Sleep and the rest, shown only when there is something to offer.
+    @ViewBuilder
+    private var more: some View {
+        let canWake = store.canWake(m)
+        let canSleep = store.canSleep(m)
+        if canWake || canSleep || offersTerminal || m.origin != .saved {
+            Menu {
+                if canWake {
+                    Button("Wake") { store.wake(m) }
+                }
+                if canSleep {
+                    Button("Sleep") {
+                        if store.sleepNeedsConfirmation(m) { confirmSleep = true } else { store.sleep(m) }
+                    }
+                }
+                if offersTerminal {
+                    Button("Open Herdr in Terminal") { Popover.close(); Actions.herdrTerminal(m) }
+                }
+                if m.origin != .saved {
+                    Button("Add to My Macs") { pinned(store.pin(m)) }
+                }
+            } label: {
+                Image(systemName: "ellipsis").frame(width: 30, height: 30)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .frame(width: 46, height: 54)
+            .background(RoundedRectangle(cornerRadius: Room.control, style: .continuous).fill(Room.fill))
+            .help("More actions")
+            .accessibilityLabel("More actions for \(m.name)")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            hero
             let facts = store.facts(for: m)
             if Diagnosis.applies(facts), store.waking[m.id] == nil, !store.sleeping.contains(m.id) {
                 DiagnosisView(facts: facts)
@@ -4350,16 +4677,16 @@ struct MacDetailView: View {
             if store.machine(for: m) != nil {
                 HerdrBlock(m: m)
             }
-            VStack(spacing: 2) {
-                Divider()
-                HStack(spacing: 4) {
-                    Text(m.user.isEmpty ? m.host : "\(m.user)@\(m.host)")
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                        .textSelection(.enabled)
-                    Spacer(minLength: 4)
-                    IconButton(symbol: "doc.on.doc", label: "Copy Address", size: 26) { Actions.copyAddress(m) }
-                }
+            HStack(spacing: 4) {
+                Text(m.user.isEmpty ? m.host : "\(m.user)@\(m.host)")
+                    .font(.callout).lineLimit(1).truncationMode(.middle)
+                    .textSelection(.enabled)
+                Spacer(minLength: 4)
+                Button { Actions.copyAddress(m) } label: { Label("Copy Address", systemImage: "doc.on.doc") }
+                    .buttonStyle(RoomButtonStyle(height: 28))
+                    .fixedSize()
             }
+            .card(padding: 8)
         }
         .alert("Put \(m.name) to sleep?", isPresented: $confirmSleep) {
             Button("Sleep") { store.sleep(m) }
@@ -4389,8 +4716,8 @@ struct ThisMacView: View {
             Button("Get TailRemote") { Popover.close(); NSWorkspace.shared.open(TailRemote.downloadURL) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+        .padding(12)
+        .background(CardBack())
     }
 
     @ViewBuilder
@@ -4489,8 +4816,8 @@ struct ThisMacView: View {
         }
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+        .padding(12)
+        .background(CardBack())
         .accessibilityElement(children: .contain)
         .accessibilityLabel("What sharing needs")
     }
@@ -4545,8 +4872,8 @@ struct DiagnosisView: View {
         }
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+        .padding(12)
+        .background(CardBack())
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Why")
     }
@@ -4659,16 +4986,17 @@ struct PopoverView: View {
             ScrollView {
                 Group {
                     if sharing {
-                        ThisMacView().padding(.horizontal, 12)
+                        ThisMacView().card()
                     } else if let m = selected {
-                        MacDetailView(m: m) { detail = $0 }.padding(.horizontal, 12)
+                        MacDetailView(m: m) { detail = $0 }
                     } else if filtering {
-                        filteredList.padding(.horizontal, 8)
+                        filteredList
                     } else {
-                        list.padding(.horizontal, 8)
+                        list
                     }
                 }
-                .padding(.bottom, 8)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
                 .background(GeometryReader { g in
                     Color.clear.preference(key: HeightKey.self, value: g.size.height)
                 })
@@ -4677,7 +5005,8 @@ struct PopoverView: View {
             .frame(height: min(max(contentHeight, 60), 520))
             if selected == nil && !sharing { if filtering { keyLine } else { bottomLine } }
         }
-        .frame(width: 400)
+        .frame(width: 420)
+        .background(Ground())
         .background(shortcuts)
         .background(WindowAccessor())
         .onAppear {
@@ -4689,19 +5018,33 @@ struct PopoverView: View {
 
     /// Manage Macs and Quit, in plain view at the bottom of the Mac list, each with its shortcut.
     private var bottomLine: some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack {
-                Button { openManager() } label: { keyHint("⌘,", "Manage Macs…", keyFirst: false) }
-                    .accessibilityLabel("Manage Macs")
-                Spacer()
-                Button { NSApp.terminate(nil) } label: { keyHint("⌘Q", "Quit Hop", keyFirst: false) }
-                    .accessibilityLabel("Quit Hop")
+        HStack(spacing: 8) {
+            Button { openManager() } label: { keyHint("⌘,", "Manage Macs…", keyFirst: false) }
+                .buttonStyle(ChipButtonStyle())
+                .accessibilityLabel("Manage Macs")
+            if store.shareApp != nil {
+                // The way in to This Mac, once TailRemote is installed.
+                let shared = TailRemote.isRunning
+                Button { showSharing() } label: {
+                    HStack(spacing: 6) {
+                        // The same marks as a computer's: filled while shared, a hollow ring while not.
+                        ReachMark(online: shared).accessibilityHidden(true)
+                        Text("Share this Mac · \(shared ? "Shared" : "Off")")
+                    }
+                }
+                .buttonStyle(ChipButtonStyle())
+                .accessibilityLabel("Share this Mac")
+                .accessibilityValue(shared ? "Shared" : "Off")
+                .accessibilityHint("Shows sharing for this Mac")
             }
-            .buttonStyle(.plain)
-            .font(.caption).foregroundStyle(.secondary)
-            .padding(.horizontal, 14).padding(.vertical, 7)
+            Spacer(minLength: 0)
+            Button { NSApp.terminate(nil) } label: { keyHint("⌘Q", "Quit Hop", keyFirst: false) }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Quit Hop")
         }
+        .font(.caption).lineLimit(1)
+        .padding(.horizontal, 12).padding(.bottom, 10)
     }
 
     /// The typed text, in place of the title and the online count.
@@ -4715,7 +5058,7 @@ struct PopoverView: View {
                 .keyboardShortcut("r")
             moreMenu
         }
-        .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 6)
+        .padding(.leading, 16).padding(.trailing, 8).padding(.top, 8).padding(.bottom, 4)
     }
 
     private func keyHint(_ key: String, _ what: String, keyFirst: Bool = true) -> some View {
@@ -4770,7 +5113,7 @@ struct PopoverView: View {
 
     private var header: some View {
         HStack(spacing: 2) {
-            Text("Hop").font(.headline)
+            Text("Hop").font(.system(.title3, design: .rounded)).fontWeight(.semibold)
             Text("\(store.onlineCount) of \(store.totalCount) online")
                 .font(.caption).foregroundStyle(.secondary).padding(.leading, 6)
             Spacer()
@@ -4788,7 +5131,7 @@ struct PopoverView: View {
                 .keyboardShortcut("r")
             moreMenu
         }
-        .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 6)
+        .padding(.leading, 16).padding(.trailing, 8).padding(.top, 8).padding(.bottom, 4)
     }
 
     private var moreMenu: some View {
@@ -4812,19 +5155,23 @@ struct PopoverView: View {
 
     private func detailHeader(_ m: RemoteMac) -> some View {
         HStack(spacing: 2) {
-            IconButton(symbol: "chevron.left", label: "Back to all Macs") { detail = nil }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(m.name).font(.headline).lineLimit(1)
-                HStack(spacing: 6) {
-                    ReachMark(online: store.online[m.id])
-                    Text(statusLine(m)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
+            backChip { detail = nil }
             Spacer()
             IconButton(symbol: "arrow.clockwise", label: "Refresh Status") { store.refresh(.asked) }
                 .keyboardShortcut("r")
         }
-        .padding(.leading, 6).padding(.trailing, 8).padding(.vertical, 6)
+        .padding(.leading, 12).padding(.trailing, 8).padding(.top, 8).padding(.bottom, 6)
+    }
+
+    private func backChip(_ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: "chevron.left").font(.caption.weight(.semibold))
+                Text("All computers").font(.callout).fontWeight(.medium)
+            }
+        }
+        .buttonStyle(ChipButtonStyle())
+        .accessibilityLabel("Back to all computers")
     }
 
     private func showSharing() {
@@ -4833,74 +5180,23 @@ struct PopoverView: View {
     }
 
     private var shareHeader: some View {
-        HStack(spacing: 2) {
-            IconButton(symbol: "chevron.left", label: "Back to all Macs") { sharing = false }
+        HStack(spacing: 10) {
+            backChip { sharing = false }
             VStack(alignment: .leading, spacing: 1) {
-                Text("This Mac").font(.headline)
+                Text("This Mac").font(.system(.headline, design: .rounded))
                 Text(shareLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
             IconButton(symbol: "arrow.clockwise", label: "Refresh Status") { store.refreshShare() }
                 .keyboardShortcut("r")
         }
-        .padding(.leading, 6).padding(.trailing, 8).padding(.vertical, 6)
+        .padding(.leading, 12).padding(.trailing, 8).padding(.top, 8).padding(.bottom, 6)
     }
 
     private var shareLine: String {
         if store.shareApp == nil { return "TailRemote is not installed" }
         if let busy = store.shareBusy { return busy }
         return store.share.map(TailRemote.summary) ?? "Checking…"
-    }
-
-    /// The way in to This Mac, at the end of the list once TailRemote is installed.
-    private var shareRow: some View {
-        let shared = TailRemote.isRunning
-        return Button { showSharing() } label: {
-            HStack(spacing: 10) {
-                // The same marks as a computer's: filled while shared, a hollow ring while not.
-                Group {
-                    if shared { Circle().fill(Color.green) } else { Circle().strokeBorder(Color.secondary, lineWidth: 1.5) }
-                }
-                .frame(width: 9, height: 9)
-                .accessibilityHidden(true)
-                Text("Share this Mac").fontWeight(.semibold)
-                Spacer(minLength: 4)
-                Text(shared ? "Shared" : "Off").font(.caption).foregroundStyle(.secondary)
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                    .padding(.leading, 2)
-                    .accessibilityHidden(true)
-            }
-            .frame(minHeight: 34)
-            .padding(.leading, 8).padding(.trailing, 6)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityValue(shared ? "Shared" : "Off")
-        .accessibilityHint("Shows sharing for this Mac")
-    }
-
-    private func statusLine(_ m: RemoteMac) -> String {
-        if store.waking[m.id] != nil { return store.wakingText(m.id) }
-        if store.sleeping.contains(m.id) { return "Going to sleep…" }
-        if store.sleepFailed[m.id] != nil { return "Did not sleep" }
-        if store.wakeFailed.contains(m.id) { return "Did not wake" }
-        var parts = [store.stateWord(m)]
-        // Reached through the local network: that says more than where the row came from.
-        let local = store.online[m.id] == true && store.localRoute[m.id] != nil
-        if local { parts.append("Local network") }
-        if m.origin == .tailscale && !local { parts.append("Tailscale") }
-        if m.origin == .nearby { parts.append("Nearby") }
-        if m.platform != .mac { parts.append(m.platform.label) }
-        if let machine = store.machine(for: m) {
-            parts.append(machine.state.isEmpty ? "Herdr" : "Herdr \(machine.state)")
-        }
-        if store.online[m.id] == true, let ms = store.latency[m.id] { parts.append("\(ms) ms") }
-        if m.origin == .tailscale, store.online[m.id] == false, let seen = store.lastSeen[m.id] {
-            let relative = RelativeDateTimeFormatter()
-            relative.unitsStyle = .full
-            parts.append("Last seen \(relative.localizedString(for: seen, relativeTo: Date()))")
-        }
-        return parts.joined(separator: " · ")
     }
 
     // MARK: List
@@ -4919,46 +5215,70 @@ struct PopoverView: View {
             }
             if !mine.isEmpty {
                 SectionLabel("My Macs")
-                ForEach(mine) { m in MacRow(m: m, highlighted: m.id == chosen) { detail = m.id } }
+                VStack(spacing: 2) {
+                    ForEach(mine) { m in MacRow(m: m, highlighted: m.id == chosen) { detail = m.id } }
+                }
+                .card(padding: 4)
             }
             if !near.isEmpty {
                 SectionLabel("Nearby")
-                ForEach(near) { m in MacRow(m: m, highlighted: m.id == chosen) { detail = m.id } }
+                VStack(spacing: 2) {
+                    ForEach(near) { m in MacRow(m: m, highlighted: m.id == chosen) { detail = m.id } }
+                }
+                .card(padding: 4)
             }
             if !tail.isEmpty {
                 SectionLabel("Tailscale")
-                ForEach(tail) { m in MacRow(m: m, highlighted: m.id == chosen) { detail = m.id } }
+                VStack(spacing: 2) {
+                    ForEach(tail) { m in MacRow(m: m, highlighted: m.id == chosen) { detail = m.id } }
+                }
+                .card(padding: 4)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// A saved computer gets a card of its own when it is the first in the list or has Herdr
+    /// workspaces to show; the others share the width two by two.
+    private func featured(_ m: RemoteMac) -> Bool {
+        m.id == store.hosts.first?.id || store.machine(for: m) != nil
+    }
+
     private var list: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 8) {
             banners
             if !store.hosts.isEmpty {
-                SectionLabel("My Macs")
-                ForEach(store.hosts) { m in macBlock(m) }
+                let tiles = store.hosts.filter { !featured($0) }
+                ForEach(store.hosts.filter(featured)) { m in MacCard(m: m) { detail = m.id } }
+                if !tiles.isEmpty {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: min(tiles.count, 2)),
+                              spacing: 8) {
+                        ForEach(tiles) { m in MacTile(m: m) { detail = m.id } }
+                    }
+                }
             }
             if !store.nearby.isEmpty {
-                SectionLabel("Nearby")
-                ForEach(store.nearby) { m in macBlock(m) }
+                group("Nearby", store.nearby)
             }
             if store.showTailscale {
-                SectionLabel("Tailscale")
                 switch store.tailscaleState {
                 case .running:
                     if store.tailnet.isEmpty {
+                        SectionLabel("Tailscale")
                         Text(store.tailscaleMacsOnly ? "No other Macs on your tailnet" : "No other devices on your tailnet")
-                            .foregroundStyle(.secondary).padding(.leading, 8).padding(.vertical, 4)
+                            .foregroundStyle(.secondary).card()
+                    } else {
+                        group("Tailscale", store.tailnet)
                     }
-                    ForEach(store.tailnet) { m in macBlock(m) }
                 case .notInstalled:
-                    Button("Install Tailscale…") { Popover.close(); Actions.openTailscale() }.padding(.leading, 8)
+                    SectionLabel("Tailscale")
+                    Button("Install Tailscale…") { Popover.close(); Actions.openTailscale() }.card()
                 case .notRunning(let msg):
-                    Button("\(msg) — Open Tailscale") { Popover.close(); Actions.openTailscale() }.padding(.leading, 8)
+                    SectionLabel("Tailscale")
+                    Button("\(msg) — Open Tailscale") { Popover.close(); Actions.openTailscale() }.card()
                 case .unknown:
-                    Text("Checking Tailscale…").foregroundStyle(.secondary).padding(.leading, 8).padding(.vertical, 4)
+                    SectionLabel("Tailscale")
+                    Text("Checking Tailscale…").foregroundStyle(.secondary).card()
                 }
             } else if store.hosts.isEmpty && store.nearby.isEmpty {
                 HStack {
@@ -4966,36 +5286,37 @@ struct PopoverView: View {
                     Spacer()
                     Button("Add a Mac…") { openManager() }
                 }
-                .padding(.horizontal, 8).padding(.vertical, 4)
-            }
-            if store.shareApp != nil {
-                SectionLabel("This Mac")
-                shareRow
+                .card()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Found computers share one card, a row each.
+    private func group(_ title: String, _ macs: [RemoteMac]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SectionLabel(title)
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(macs) { m in macBlock(m) }
+            }
+            .card(padding: 4)
+        }
+    }
+
     @ViewBuilder
     private func macBlock(_ m: RemoteMac) -> some View {
+        MacRow(m: m) { detail = m.id }
         if store.machine(for: m) != nil {
-            VStack(alignment: .leading, spacing: 0) {
-                MacRow(m: m) { detail = m.id }
-                ForEach(store.spaces(for: m)) { s in SpaceLine(space: s) }
-                Button { Popover.close(); Actions.herdrNewWorkspace(m, store: store) } label: {
-                    Label("New workspace", systemImage: "plus")
-                        .font(.callout).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .padding(.leading, 27)
-                .accessibilityLabel("New workspace on \(m.name)")
+            ForEach(store.spaces(for: m)) { s in SpaceLine(space: s) }
+            Button { Popover.close(); Actions.herdrNewWorkspace(m, store: store) } label: {
+                Label("New workspace", systemImage: "plus")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+                    .contentShape(Rectangle())
             }
-            .padding(.bottom, 4)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
-        } else {
-            MacRow(m: m) { detail = m.id }
+            .buttonStyle(.plain)
+            .padding(.leading, 27)
+            .accessibilityLabel("New workspace on \(m.name)")
         }
     }
 
@@ -5004,21 +5325,18 @@ struct PopoverView: View {
         let b = store.banners
         ForEach(b.shown) { banner in
             let waiting = banner.space.agents.filter { $0.state == .blocked }
-            HStack(spacing: 8) {
-                Image(systemName: AgentState.blocked.symbol)
-                    .font(.system(size: 10, weight: .bold)).foregroundStyle(.orange).accessibilityHidden(true)
-                Text(waiting.count == 1 ? "\(waiting[0].app) is waiting" : "\(waiting.count) agents are waiting")
-                    .fontWeight(.semibold).lineLimit(1).layoutPriority(1)
-                Text("\(banner.space.name) on \(banner.macName)")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(waiting.count == 1 ? "\(waiting[0].app) is waiting for you" : "\(waiting.count) agents are waiting for you")
+                        .fontWeight(.semibold).lineLimit(1)
+                    Text("\(banner.space.name) on \(banner.macName)")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
                 Spacer(minLength: 4)
                 Button("Open") { Popover.close(); Actions.herdrOpen(banner.space, store: store) }
-                    .controlSize(.small)
                     .accessibilityLabel("Open \(banner.space.name) in Herdr")
             }
-            .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 7)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.16)))
-            .padding(.horizontal, 4).padding(.bottom, 2)
+            .card(padding: 10, tint: Color.orange.opacity(0.18))
         }
         if b.more > 0 {
             Text("and \(b.more) more").font(.caption).foregroundStyle(.secondary).padding(.leading, 8)

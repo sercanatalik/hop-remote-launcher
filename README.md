@@ -21,12 +21,12 @@ plus your Herdr workspaces and agents.</p>
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/popover-dark.png">
-    <img src="docs/screenshots/popover-light.png" width="380" alt="The Hop panel: a banner for a waiting agent, then three Macs with status marks; the Studio Mac lists its Herdr workspaces, each with its agent status and a plus button for a new tab. Manage Macs and Quit Hop are at the bottom">
+    <img src="docs/screenshots/popover-light.png" width="380" alt="The Hop panel: a banner for a waiting agent, then the Studio Mac as a card with Screen Share, SSH and Files buttons and its Herdr workspaces, each with its agent status and a plus button for a new tab. Two more saved Macs are tiles below it, then one Tailscale computer. Manage Macs and Quit Hop are at the bottom">
   </picture>
   &nbsp;&nbsp;
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/mac-detail-dark.png">
-    <img src="docs/screenshots/mac-detail-light.png" width="380" alt="A Mac's detail view: its status and response time, then Screen Share, SSH, Files and a More menu, its Herdr workspaces, the first with a rename pencil beside its name, with one line per agent, and the Mac's address with a copy button">
+    <img src="docs/screenshots/mac-detail-light.png" width="380" alt="A Mac's detail view: its name, status and response time, a large Screen Share button, then SSH, Files and a More menu, its Herdr workspaces with one line per agent, and the Mac's address with a Copy Address button">
   </picture>
 </p>
 
@@ -36,7 +36,7 @@ plus your Herdr workspaces and agents.</p>
 
 Click the Hop icon in the menu bar. A panel lists every Mac you use, each with a status mark: a green dot for online, a hollow ring for offline, a dashed ring while Hop is still checking.
 
-Point at a Mac and three buttons appear for the things you do most:
+The first Mac you saved, and any with Herdr workspaces, is a card with three labelled buttons for the things you do most. Your other saved Macs are smaller tiles with the same three as symbols, and for a nearby or Tailscale computer they appear when you point at its row:
 
 - **Screen Share**: opens macOS's built-in Screen Sharing (`vnc://`)
 - **SSH**: opens a terminal session (`ssh://`)
@@ -51,7 +51,7 @@ You rarely need Wake itself. Choose Screen Share, SSH or Files for a computer th
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/waking-dark.png">
-    <img src="docs/screenshots/waking-light.png" width="380" alt="The Hop panel with three Macs. MacBook Air is offline and its row reads Waking through Studio, with a Cancel button">
+    <img src="docs/screenshots/waking-light.png" width="380" alt="The Hop panel. MacBook Air is offline and its tile reads Waking through Studio, with a Cancel button">
   </picture>
 </p>
 
@@ -139,7 +139,7 @@ If you keep machines in `~/.ssh/config`, Manage Macs lists them under **From SSH
 
 Hop can also let your other devices reach the Mac it runs on. It does this through [TailRemote](https://github.com/LewisOrton/tailremote), a separate app that shows this Mac's screen in a browser; Hop can start it, stop it and read its state.
 
-Choose **Share This Mac…** in the panel's **More** menu. Once TailRemote is installed, **Share this Mac** is also the last row of the panel, marked **Shared** or **Off**.
+Choose **Share This Mac…** in the panel's **More** menu. Once TailRemote is installed, **Share this Mac** is also at the bottom of the panel, marked **Shared** or **Off**.
 
 - **Share this Mac** starts TailRemote without its window, or stops it. While it is on, Hop shows the address to open on another device, with a copy button, and who is connected.
 - Below that is what TailRemote needs: Screen Recording, Accessibility and an address from Tailscale, which takes HTTPS certificates turned on for your tailnet. TailRemote asks for the two permissions in its own window; **Open TailRemote** shows it.
